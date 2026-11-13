@@ -59,7 +59,7 @@ export async function GET() {
       isWindowOpen = (currentDay >= 11 && currentDay <= 17);
     } else {
       targetRound = 30; // รอบสิ้นเดือน
-      isWindowOpen = (currentDay >= 21 && currentDay <= 30);
+      isWindowOpen = (currentDay >= 21 && currentDay <= 27);
     }
 
     // 3. ดึงประวัติการกู้เฉพาะของเดือนปัจจุบัน
@@ -71,17 +71,29 @@ export async function GET() {
       .gte("created_at", startOfMonth)
       .neq("status", "REJECTED");
 
-    // คำนวณสิทธิ์รวมทั้งเดือนจากฐาน 20 วัน (รอบละ 10 วัน รวม 2 รอบ) ทบกัน
-    const workedDaysTotal = 20; 
-    const grossIncomeTotal = dailyWage * workedDaysTotal;
-    const maxCreditTotal = Math.floor(grossIncomeTotal * 0.85); // วงเงินรวมสูงสุดต่อเดือน (เช่น 8,840 บาท)
+    // คำนวณสิทธิ์ต่อรอบ 10 วัน (เช่น 520 * 10 * 0.85 = 4,420 บาท)
+    const workedDaysPerRound = 10;
+    const maxCreditPerRound = Math.floor((dailyWage * workedDaysPerRound) * 0.85);
 
+    // ดึงประวัติการกู้เฉพาะของรอบปัจจุบัน (แยกตามรอบวันที่ 20 หรือ 30) เพื่อเช็คยอดกู้ในรอบนั้นๆ
+    // รอบวันที่ 20 (ยื่น 11-17) / รอบวันที่ 30 (ยื่น 21-27)
+    const currentRoundLoans = (monthLoans || []).filter(item => {
+      const itemDate = new Date(item.created_at || item.createdAt);
+      const d = itemDate.getDate();
+      if (targetRound === 20) {
+        return d >= 11 && d <= 17;
+      } else {
+        return d >= 21 && d <= 29;
+      }
+    });
+
+    const totalBorrowedThisRound = currentRoundLoans.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
     const totalBorrowedThisMonth = (monthLoans || []).reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
-    
-    // คำนวณวงเงินคงเหลือ = วงเงินรวมทั้งเดือน - ยอดกู้สะสมทั้งเดือน (เช่น 8,840 - 4,500 = 4,340 บาท)
-    const remainingCredit = Math.max(0, maxCreditTotal - totalBorrowedThisMonth);
 
-    const netSalary = Number(payroll?.net_salary) || grossIncomeTotal;
+    // ⭐ คำนวณวงเงินคงเหลือต่อรอบ = สิทธิ์สูงสุดต่อรอบ - ยอดที่กู้ไปแล้วในรอบนี้
+    const remainingCredit = Math.max(0, maxCreditPerRound - totalBorrowedThisRound);
+
+    const netSalary = Number(payroll?.net_salary) || (dailyWage * 20);
     const totalDeductions = Number(payroll?.total_deductions) || 0;
 
     const { data: allLoans } = await supabase
@@ -94,14 +106,14 @@ export async function GET() {
       success: true,
       targetRound,
       isWindowOpen,
-      workedDays: 10, // แสดงวันทำงานต่อรอบ (10 วัน) บนการ์ด
+      workedDays: 10, 
       dailyWage,
       grossIncome: dailyWage * 10,
       netSalary,
       totalDeductions,
-      maxCredit: maxCreditTotal, // ⭐ ส่งยอดวงเงินรวมทั้งเดือน (20 วัน) ไปแสดงผล เพื่อให้สอดคล้องกับยอดคงเหลือ
+      maxCredit: maxCreditPerRound, // ⭐ ส่งค่าวงเงินกู้เต็มสิทธิ์ต่อรอบ 10 วัน (4,420 บาท)
       totalBorrowedThisMonth,
-      remainingCredit, // ยอดคงเหลือที่ถูกต้อง (8,840 - ยอดกู้สะสม)
+      remainingCredit, // ⭐ ยอดคงเหลือที่จำกัดไม่ให้เกินสิทธิ์ต่อรอบ (4,420 บาท)
       loans: allLoans || [],
     }, {
       status: 200,
