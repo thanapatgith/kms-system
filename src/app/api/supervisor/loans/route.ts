@@ -18,6 +18,10 @@ export async function GET() {
       .eq("id", session.userId)
       .single();
 
+    if (!userProfile) {
+      return NextResponse.json({ error: "ไม่พบข้อมูลผู้ใช้" }, { status: 404 });
+    }
+
     // ดึงวัน เดือน ปี ตามเวลาประเทศไทย (Asia/Bangkok)
     const now = new Date();
     const formatter = new Intl.DateTimeFormat("en-US", {
@@ -34,22 +38,31 @@ export async function GET() {
     const currentYear = Number(yearPart);
     const currentMonth = monthPart;
     const currentDay = Number(dayPart);
-    const currentBillingPeriod = `${currentYear}-${currentMonth}`;
 
-    // 2. ดึงข้อมูลเงินเดือนจากตาราง payrolls
-    const { data: payroll } = await supabase
-      .from("payrolls")
-      .select("*")
-      .eq("employee_code", userProfile?.employee_code?.trim())
-      .or(`billing_period.eq.${currentBillingPeriod},billing_period.eq.2026-10,billing_period.eq.2026-09`)
-      .order("created_at", { ascending: false })
-      .maybeSingle();
+    // 2. ดึงเรทค่าจ้างรายวันจากตาราง payrolls ตาม employee_code ให้ตรงกับหน้า Supervisor
+    const empCode = String((userProfile as any)?.employee_code || (userProfile as any)?.employeeCode || "").trim();
+    let baseWage = 400;
+    let otRate = 120;
 
-    // นำ base_wage_8hrs และ ot_rate_4hrs มารวมกันเป็นเรทค่าจ้างรายวันจริง
-    const baseWage = Number(payroll?.base_wage_8hrs) || Number((userProfile as any)?.base_wage_8hrs) || 0;
-    const otRate = Number(payroll?.ot_rate_4hrs) || Number((userProfile as any)?.ot_rate_4hrs) || 0;
+    if (empCode) {
+      const { data: payrollData } = await supabase
+        .from("payrolls")
+        .select("wage, overtime_pay, daily_wage")
+        .eq("employee_code", empCode)
+        .maybeSingle();
+
+      if (payrollData) {
+        baseWage = Number(payrollData.wage) || 400;
+        const rawOt =
+          payrollData.overtime_pay !== null && payrollData.overtime_pay !== undefined
+            ? Number(payrollData.overtime_pay)
+            : 30;
+        otRate = rawOt < 60 ? rawOt * 4 : rawOt;
+      }
+    }
+
     const dailyWage = baseWage + otRate;
-    
+
     let targetRound = 20;
     let isWindowOpen = false;
 
@@ -71,12 +84,11 @@ export async function GET() {
       .gte("created_at", startOfMonth)
       .neq("status", "REJECTED");
 
-    // คำนวณสิทธิ์ต่อรอบ 10 วัน (เช่น 520 * 10 * 0.85 = 4,420 บาท)
+    // คำนวณสิทธิ์ต่อรอบ 10 วัน (dailyWage * 10 * 0.85)
     const workedDaysPerRound = 10;
     const maxCreditPerRound = Math.floor((dailyWage * workedDaysPerRound) * 0.85);
 
-    // ดึงประวัติการกู้เฉพาะของรอบปัจจุบัน (แยกตามรอบวันที่ 20 หรือ 30) เพื่อเช็คยอดกู้ในรอบนั้นๆ
-    // รอบวันที่ 20 (ยื่น 11-17) / รอบวันที่ 30 (ยื่น 21-27)
+    // ดึงประวัติการกู้เฉพาะของรอบปัจจุบัน (แยกตามรอบวันที่ 20 หรือ 30)
     const currentRoundLoans = (monthLoans || []).filter(item => {
       const itemDate = new Date(item.created_at || item.createdAt);
       const d = itemDate.getDate();
@@ -90,11 +102,11 @@ export async function GET() {
     const totalBorrowedThisRound = currentRoundLoans.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
     const totalBorrowedThisMonth = (monthLoans || []).reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
 
-    // ⭐ คำนวณวงเงินคงเหลือต่อรอบ = สิทธิ์สูงสุดต่อรอบ - ยอดที่กู้ไปแล้วในรอบนี้
+    // คำนวณวงเงินคงเหลือต่อรอบ = สิทธิ์สูงสุดต่อรอบ - ยอดที่กู้ไปแล้วในรอบนี้
     const remainingCredit = Math.max(0, maxCreditPerRound - totalBorrowedThisRound);
 
-    const netSalary = Number(payroll?.net_salary) || (dailyWage * 20);
-    const totalDeductions = Number(payroll?.total_deductions) || 0;
+    const netSalary = dailyWage * 20;
+    const totalDeductions = 0;
 
     const { data: allLoans } = await supabase
       .from("loan_requests")
@@ -106,14 +118,14 @@ export async function GET() {
       success: true,
       targetRound,
       isWindowOpen,
-      workedDays: 10, 
+      workedDays: 10,
       dailyWage,
       grossIncome: dailyWage * 10,
       netSalary,
       totalDeductions,
-      maxCredit: maxCreditPerRound, // ⭐ ส่งค่าวงเงินกู้เต็มสิทธิ์ต่อรอบ 10 วัน (4,420 บาท)
+      maxCredit: maxCreditPerRound,
       totalBorrowedThisMonth,
-      remainingCredit, // ⭐ ยอดคงเหลือที่จำกัดไม่ให้เกินสิทธิ์ต่อรอบ (4,420 บาท)
+      remainingCredit,
       loans: allLoans || [],
     }, {
       status: 200,

@@ -42,15 +42,13 @@ export async function GET(req: Request) {
     }
 
     const formattedEmployees = employees.map((emp: any) => {
-      let baseWage8Hrs = 400; 
-      let otRate4Hrs = 120;  
+      let baseWage8Hrs = 400;
+      let otRate4Hrs = 120;
 
       const pData = emp.employeeCode ? payrollMap.get(emp.employeeCode.trim()) : null;
       if (pData) {
         baseWage8Hrs = Number(pData.wage) || 400;
         const rawOt = pData.overtime_pay !== null && pData.overtime_pay !== undefined ? Number(pData.overtime_pay) : 30;
-        
-        // แปลงเรตต่อชั่วโมงใน DB กลับเป็นยอดเต็ม 4 ชม. (เช่น 37.5 * 4 = 150)
         otRate4Hrs = rawOt < 60 ? rawOt * 4 : rawOt;
       }
 
@@ -86,18 +84,38 @@ export async function POST(req: Request) {
     }
 
     const hashedPassword = await bcrypt.hash("password123", 10);
+    const cleanCode = String(employeeCode).trim();
+
+    const parsedBase = parseFloat(baseWage8Hrs);
+    const parsedOtTotal = parseFloat(otWage4Hrs);
+    const wageVal = !isNaN(parsedBase) ? parsedBase : 400;
+    const otTotalVal = !isNaN(parsedOtTotal) ? parsedOtTotal : 120;
+    const otPerHour = otTotalVal / 4;
 
     const newEmployee = await prisma.user.create({
       data: {
         name,
-        employeeCode,
-        username: employeeCode,
+        employeeCode: cleanCode,
+        username: cleanCode,
         passwordHash: hashedPassword,
         phone: phone || null,
         siteId: siteId || null,
         role: "EMPLOYEE",
       },
     });
+
+    // บันทึกเรทค่าจ้างลงตาราง payrolls ทันทีตอนสร้างพนักงาน
+    await supabase
+      .from("payrolls")
+      .upsert(
+        {
+          employee_code: cleanCode,
+          wage: wageVal,
+          overtime_pay: otPerHour,
+          daily_wage: wageVal + otTotalVal,
+        },
+        { onConflict: "employee_code" }
+      );
 
     return NextResponse.json({ ok: true, message: "เพิ่มพนักงานสำเร็จ", data: newEmployee });
   } catch (error: any) {
@@ -131,22 +149,41 @@ export async function PUT(req: Request) {
       },
     });
 
-    // ⭐ แก้ไขให้ตรวจสอบและรองรับการกรอกเลข 0 ได้อย่างถูกต้อง (ไม่ตกหลุมพราง Falsy check)
     if (baseWage8Hrs !== undefined && otWage4Hrs !== undefined && targetUser?.employeeCode) {
       const parsedBase = parseFloat(baseWage8Hrs);
       const parsedOtTotal = parseFloat(otWage4Hrs);
 
       const wageVal = !isNaN(parsedBase) ? parsedBase : 400;
-      const otTotalVal = !isNaN(parsedOtTotal) ? parsedOtTotal : 0; // รองรับค่า 0 ได้สมบูรณ์
-      const otPerHour = otTotalVal / 4; 
+      const otTotalVal = !isNaN(parsedOtTotal) ? parsedOtTotal : 0;
+      const otPerHour = otTotalVal / 4;
+      const cleanCode = targetUser.employeeCode.trim();
 
-      await supabase.from("payrolls")
-        .update({
-          wage: wageVal,
-          overtime_pay: otPerHour, 
-          daily_wage: wageVal + otTotalVal 
-        })
-        .eq("employee_code", targetUser.employeeCode.trim());
+      // เช็กก่อนว่ามีแถวใน payrolls หรือยัง ถ้าไม่มีให้ insert ถ้ามีให้ update
+      const { data: existingPayroll } = await supabase
+        .from("payrolls")
+        .select("employee_code")
+        .eq("employee_code", cleanCode)
+        .maybeSingle();
+
+      if (existingPayroll) {
+        await supabase
+          .from("payrolls")
+          .update({
+            wage: wageVal,
+            overtime_pay: otPerHour,
+            daily_wage: wageVal + otTotalVal,
+          })
+          .eq("employee_code", cleanCode);
+      } else {
+        await supabase
+          .from("payrolls")
+          .insert({
+            employee_code: cleanCode,
+            wage: wageVal,
+            overtime_pay: otPerHour,
+            daily_wage: wageVal + otTotalVal,
+          });
+      }
     }
 
     return NextResponse.json({ ok: true, message: "อัปเดตข้อมูลสำเร็จ", data: updated });
