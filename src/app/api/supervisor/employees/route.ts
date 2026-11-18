@@ -1,10 +1,15 @@
 import { NextResponse } from "next/server";
+import { createClient } from "@supabase/supabase-js";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/auth";
-import { supabase } from "@/lib/supabase";
 import bcrypt from "bcryptjs";
 
-export const dynamic = 'force-dynamic';
+export const dynamic = "force-dynamic";
+
+const supabaseAdmin = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.SUPABASE_SERVICE_ROLE_KEY!
+);
 
 export async function GET(req: Request) {
   try {
@@ -25,9 +30,12 @@ export async function GET(req: Request) {
 
     const employeeCodes = employees.map((e: any) => e.employeeCode).filter(Boolean);
 
-    let payrollMap = new Map();
+    let payrollMap = new Map<string, any>();
+    let userBankByIdMap = new Map<string, any>();
+    let userBankByCodeMap = new Map<string, any>();
+
     if (employeeCodes.length > 0) {
-      const { data: payrolls } = await supabase
+      const { data: payrolls } = await supabaseAdmin
         .from("payrolls")
         .select("employee_code, wage, overtime_pay, daily_wage")
         .in("employee_code", employeeCodes);
@@ -35,22 +43,50 @@ export async function GET(req: Request) {
       if (payrolls) {
         payrolls.forEach((p: any) => {
           if (p.employee_code) {
-            payrollMap.set(p.employee_code.trim(), p);
+            payrollMap.set(String(p.employee_code).trim(), p);
           }
         });
       }
+    }
+
+    // ดึงข้อมูลบัญชีธนาคารจากตาราง users โดยตรง (ดึงเฉพาะคอลัมน์ที่มีอยู่จริงก่อน)
+    const { data: supabaseUsers } = await supabaseAdmin
+      .from("users")
+      .select("id, employee_code, bank_name, bank_account");
+
+    if (supabaseUsers) {
+      supabaseUsers.forEach((u: any) => {
+        if (u.id) {
+          userBankByIdMap.set(String(u.id), u);
+        }
+        if (u.employee_code) {
+          userBankByCodeMap.set(String(u.employee_code).trim(), u);
+        }
+      });
     }
 
     const formattedEmployees = employees.map((emp: any) => {
       let baseWage8Hrs = 400;
       let otRate4Hrs = 120;
 
-      const pData = emp.employeeCode ? payrollMap.get(emp.employeeCode.trim()) : null;
+      const cleanCode = emp.employeeCode ? String(emp.employeeCode).trim() : "";
+      const pData = cleanCode ? payrollMap.get(cleanCode) : null;
       if (pData) {
         baseWage8Hrs = Number(pData.wage) || 400;
-        const rawOt = pData.overtime_pay !== null && pData.overtime_pay !== undefined ? Number(pData.overtime_pay) : 30;
+        const rawOt =
+          pData.overtime_pay !== null && pData.overtime_pay !== undefined
+            ? Number(pData.overtime_pay)
+            : 30;
         otRate4Hrs = rawOt < 60 ? rawOt * 4 : rawOt;
       }
+
+      const bData =
+        userBankByIdMap.get(String(emp.id)) ||
+        (cleanCode ? userBankByCodeMap.get(cleanCode) : null);
+
+      const bankName = bData?.bank_name || "";
+      const bankAccount = bData?.bank_account || "";
+      const bankAccountName = bData?.bank_account_name || "";
 
       const totalDailyRate = baseWage8Hrs + otRate4Hrs;
 
@@ -59,6 +95,9 @@ export async function GET(req: Request) {
         dailyRate: totalDailyRate,
         baseWage8Hrs,
         otRate4Hrs,
+        bankName,
+        bankAccount,
+        bankAccountName,
       };
     });
 
@@ -77,7 +116,17 @@ export async function POST(req: Request) {
     }
 
     const body = await req.json();
-    const { name, employeeCode, phone, baseWage8Hrs, otWage4Hrs, siteId } = body;
+    const {
+      name,
+      employeeCode,
+      phone,
+      baseWage8Hrs,
+      otWage4Hrs,
+      siteId,
+      bankAccountName,
+      bankAccount,
+      bankName,
+    } = body;
 
     if (!name || !employeeCode) {
       return NextResponse.json({ ok: false, error: "กรุณากรอกชื่อและรหัสพนักงาน" }, { status: 400 });
@@ -104,8 +153,15 @@ export async function POST(req: Request) {
       },
     });
 
-    // บันทึกเรทค่าจ้างลงตาราง payrolls ทันทีตอนสร้างพนักงาน
-    await supabase
+    await supabaseAdmin
+      .from("users")
+      .update({
+        bank_name: bankName ? String(bankName).trim() : null,
+        bank_account: bankAccount ? String(bankAccount).trim() : null,
+      })
+      .eq("employee_code", cleanCode);
+
+    await supabaseAdmin
       .from("payrolls")
       .upsert(
         {
@@ -132,7 +188,17 @@ export async function PUT(req: Request) {
     }
 
     const body = await req.json();
-    const { id, name, phone, baseWage8Hrs, otWage4Hrs, siteId } = body;
+    const {
+      id,
+      name,
+      phone,
+      baseWage8Hrs,
+      otWage4Hrs,
+      siteId,
+      bankAccountName,
+      bankAccount,
+      bankName,
+    } = body;
 
     if (!id) {
       return NextResponse.json({ ok: false, error: "ไม่พบรหัสพนักงาน" }, { status: 400 });
@@ -149,24 +215,43 @@ export async function PUT(req: Request) {
       },
     });
 
-    if (baseWage8Hrs !== undefined && otWage4Hrs !== undefined && targetUser?.employeeCode) {
+    const cleanCode = targetUser?.employeeCode ? String(targetUser.employeeCode).trim() : "";
+
+    if (bankName !== undefined || bankAccount !== undefined || bankAccountName !== undefined) {
+      const bankPayload: Record<string, any> = {};
+      if (bankName !== undefined) bankPayload.bank_name = bankName ? String(bankName).trim() : null;
+      if (bankAccount !== undefined) bankPayload.bank_account = bankAccount ? String(bankAccount).trim() : null;
+
+      const { data: updatedById } = await supabaseAdmin
+        .from("users")
+        .update(bankPayload)
+        .eq("id", String(id))
+        .select("id");
+
+      if ((!updatedById || updatedById.length === 0) && cleanCode) {
+        await supabaseAdmin
+          .from("users")
+          .update(bankPayload)
+          .eq("employee_code", cleanCode);
+      }
+    }
+
+    if (baseWage8Hrs !== undefined && otWage4Hrs !== undefined && cleanCode) {
       const parsedBase = parseFloat(baseWage8Hrs);
       const parsedOtTotal = parseFloat(otWage4Hrs);
 
       const wageVal = !isNaN(parsedBase) ? parsedBase : 400;
       const otTotalVal = !isNaN(parsedOtTotal) ? parsedOtTotal : 0;
       const otPerHour = otTotalVal / 4;
-      const cleanCode = targetUser.employeeCode.trim();
 
-      // เช็กก่อนว่ามีแถวใน payrolls หรือยัง ถ้าไม่มีให้ insert ถ้ามีให้ update
-      const { data: existingPayroll } = await supabase
+      const { data: existingPayroll } = await supabaseAdmin
         .from("payrolls")
         .select("employee_code")
         .eq("employee_code", cleanCode)
         .maybeSingle();
 
       if (existingPayroll) {
-        await supabase
+        await supabaseAdmin
           .from("payrolls")
           .update({
             wage: wageVal,
@@ -175,7 +260,7 @@ export async function PUT(req: Request) {
           })
           .eq("employee_code", cleanCode);
       } else {
-        await supabase
+        await supabaseAdmin
           .from("payrolls")
           .insert({
             employee_code: cleanCode,
@@ -241,7 +326,10 @@ export async function DELETE(req: Request) {
     }
 
     if (targetUser.employeeCode) {
-      await supabase.from("payrolls").delete().eq("employee_code", targetUser.employeeCode.trim());
+      await supabaseAdmin
+        .from("payrolls")
+        .delete()
+        .eq("employee_code", String(targetUser.employeeCode).trim());
     }
 
     await prisma.user.delete({

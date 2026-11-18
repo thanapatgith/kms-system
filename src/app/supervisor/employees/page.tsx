@@ -3,6 +3,19 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 
+const THAI_BANKS = [
+  "ธนาคารกสิกรไทย (KBANK)",
+  "ธนาคารไทยพาณิชย์ (SCB)",
+  "ธนาคารกรุงไทย (KTB)",
+  "ธนาคารกรุงเทพ (BBL)",
+  "ธนาคารทหารไทยธนชาต (TTB)",
+  "ธนาคารกรุงศรีอยุธยา (BAY)",
+  "ธนาคารออมสิน (GSB)",
+  "ธนาคารเพื่อการเกษตรและสหกรณ์การเกษตร (BAAC)",
+  "ธนาคารอาคารสงเคราะห์ (GHB)",
+  "ธนาคารอิสลามแห่งประเทศไทย (IBANK)",
+];
+
 export default function SupervisorEmployeesPage() {
   const [employees, setEmployees] = useState<any[]>([]);
   const [sites, setSites] = useState<any[]>([]);
@@ -14,7 +27,7 @@ export default function SupervisorEmployeesPage() {
   const [showModal, setShowModal] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [currentId, setCurrentId] = useState("");
-  
+
   // Form State
   const [name, setName] = useState("");
   const [employeeCode, setEmployeeCode] = useState("");
@@ -22,6 +35,11 @@ export default function SupervisorEmployeesPage() {
   const [baseWage8Hrs, setBaseWage8Hrs] = useState("400");
   const [otWage4Hrs, setOtWage4Hrs] = useState("120");
   const [siteId, setSiteId] = useState("");
+
+  // Bank Account Form State
+  const [bankAccountName, setBankAccountName] = useState("");
+  const [bankAccount, setBankAccount] = useState("");
+  const [bankName, setBankName] = useState("");
 
   // Confirm Modals State
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -89,6 +107,9 @@ export default function SupervisorEmployeesPage() {
     setBaseWage8Hrs("400");
     setOtWage4Hrs("120");
     setSiteId("");
+    setBankAccountName("");
+    setBankAccount("");
+    setBankName("");
     setShowModal(true);
   };
 
@@ -99,13 +120,16 @@ export default function SupervisorEmployeesPage() {
     setEmployeeCode(emp.employeeCode || "");
     setPhone(emp.phone || "");
     setBaseWage8Hrs(emp.baseWage8Hrs ? emp.baseWage8Hrs.toString() : "400");
-    
-    // ⭐ ปรับปรุงจุดนี้: ดึงค่า OT ตามจริงโดยตรง (ถ้าค่าน้อยกว่า 60 ให้คูณ 4 เผื่อข้อมูลเก่า)
+
+    // ดึงค่า OT ตามจริงโดยตรง (ถ้าค่าน้อยกว่า 60 ให้คูณ 4 เผื่อข้อมูลเก่า)
     const rawOt = emp.otRate4Hrs !== undefined ? Number(emp.otRate4Hrs) : 120;
     const finalOt = rawOt < 60 ? rawOt * 4 : rawOt;
     setOtWage4Hrs(finalOt.toString());
 
     setSiteId(emp.siteId || "");
+    setBankAccountName(emp.bankAccountName || emp.bank_account_name || "");
+    setBankAccount(emp.bankAccount || emp.bank_account || "");
+    setBankName(emp.bankName || emp.bank_name || "");
     setShowModal(true);
   };
 
@@ -114,10 +138,16 @@ export default function SupervisorEmployeesPage() {
     try {
       const url = "/api/supervisor/employees";
       const method = isEditing ? "PUT" : "POST";
-      
-      const body = isEditing 
-        ? { id: currentId, name, phone, baseWage8Hrs, otWage4Hrs, siteId }
-        : { name, employeeCode, phone, baseWage8Hrs, otWage4Hrs, siteId };
+
+      const payload = {
+        bankAccountName: bankAccountName.trim(),
+        bankAccount: bankAccount.trim(),
+        bankName: bankName.trim(),
+      };
+
+      const body = isEditing
+        ? { id: currentId, name, phone, baseWage8Hrs, otWage4Hrs, siteId, ...payload }
+        : { name, employeeCode, phone, baseWage8Hrs, otWage4Hrs, siteId, ...payload };
 
       const res = await fetch(url, {
         method,
@@ -249,56 +279,78 @@ export default function SupervisorEmployeesPage() {
           </div>
         ) : (
           <div className="space-y-2.5">
-            {filteredEmployees.map((emp) => (
-              <div key={emp.id} className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3 text-xs transition hover:border-slate-300">
-                <div className="flex justify-between items-start gap-2">
-                  <div>
-                    <h3 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-                      <span>👤</span> {emp.name || "ไม่มีชื่อ"}
-                    </h3>
-                    <span className="text-[10px] text-slate-400 font-mono mt-0.5 block">
-                      รหัสพนักงาน: <strong className="text-slate-600">{emp.employeeCode || "-"}</strong>
+            {filteredEmployees.map((emp) => {
+              const displayBankName = emp.bankName || emp.bank_name || "";
+              const displayBankAccount = emp.bankAccount || emp.bank_account || "";
+              const displayBankAccountName = emp.bankAccountName || emp.bank_account_name || "";
+
+              return (
+                <div key={emp.id} className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3 text-xs transition hover:border-slate-300">
+                  <div className="flex justify-between items-start gap-2">
+                    <div>
+                      <h3 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+                        <span>👤</span> {emp.name || "ไม่มีชื่อ"}
+                      </h3>
+                      <span className="text-[10px] text-slate-400 font-mono mt-0.5 block">
+                        รหัสพนักงาน: <strong className="text-slate-600">{emp.employeeCode || "-"}</strong>
+                      </span>
+                    </div>
+
+                    <span className={`px-2.5 py-1 rounded-lg font-bold text-[10px] shrink-0 border ${
+                      emp.site?.siteName
+                        ? "bg-amber-50 text-amber-800 border-amber-200/80"
+                        : "bg-slate-100 text-slate-500 border-slate-200"
+                    }`}>
+                      🏢 {emp.site?.siteName || "ยังไม่ระบุหน่วยงาน"}
                     </span>
                   </div>
 
-                  <span className={`px-2.5 py-1 rounded-lg font-bold text-[10px] shrink-0 border ${
-                    emp.site?.siteName 
-                      ? "bg-amber-50 text-amber-800 border-amber-200/80" 
-                      : "bg-slate-100 text-slate-500 border-slate-200"
-                  }`}>
-                    🏢 {emp.site?.siteName || "ยังไม่ระบุหน่วยงาน"}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-600 pt-2 border-t border-slate-100">
-                  <div className="flex items-center gap-1">
-                    <span>📞</span> 
-                    <span className="font-medium text-slate-800">{emp.phone || "ไม่ระบุเบอร์"}</span>
+                  <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-600 pt-2 border-t border-slate-100">
+                    <div className="flex items-center gap-1">
+                      <span>📞</span>
+                      <span className="font-medium text-slate-800">{emp.phone || "ไม่ระบุเบอร์"}</span>
+                    </div>
+                    <div className="flex items-center gap-1 justify-end">
+                      <span>💰</span>
+                      <span className="font-bold text-emerald-700 font-mono">
+                        {emp.dailyRate ? `฿${emp.dailyRate}/วัน` : "-"}
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1 justify-end">
-                    <span>💰</span> 
-                    <span className="font-bold text-emerald-700 font-mono">
-                      {emp.dailyRate ? `฿${emp.dailyRate}/วัน` : "-"}
-                    </span>
+
+                  {/* แสดงแจกแจงย่อย 8 ชม. และ OT ที่บันทึกจริง */}
+                  <div className="text-[10px] text-slate-500 bg-slate-50 p-2 rounded-xl border border-slate-100 flex justify-between font-mono">
+                    <span>• ปกติ 8 ชม.: <strong>฿{emp.baseWage8Hrs || 400}</strong></span>
+                    <span>• OT 4 ชม.: <strong className="text-amber-700">฿{emp.otRate4Hrs || 120}</strong></span>
+                  </div>
+
+                  {/* แสดงข้อมูลบัญชีธนาคาร */}
+                  <div className="text-[10px] text-slate-600 bg-slate-50 p-2 rounded-xl border border-slate-100 space-y-0.5">
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">ธนาคาร:</span>
+                      <span className="font-semibold text-slate-700">{displayBankName || "-"}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">ชื่อบัญชี:</span>
+                      <span className="font-semibold text-slate-700">{displayBankAccountName || "-"}</span>
+                    </div>
+                    <div className="flex justify-between font-mono">
+                      <span className="text-slate-400 font-sans">เลขที่บัญชี:</span>
+                      <span className="font-bold text-slate-800">{displayBankAccount || "-"}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end pt-1">
+                    <button
+                      onClick={() => openEditModal(emp)}
+                      className="w-full py-2 bg-slate-50 hover:bg-slate-900 hover:text-white text-slate-700 font-bold rounded-xl text-[11px] border border-slate-200 transition cursor-pointer flex items-center justify-center gap-1 shadow-2xs"
+                    >
+                      <span>✏️</span> แก้ไขข้อมูล & เปลี่ยนหน่วยงานประจำ
+                    </button>
                   </div>
                 </div>
-
-                {/* แสดงแจกแจงย่อย 8 ชม. และ OT ที่บันทึกจริง */}
-                <div className="text-[10px] text-slate-500 bg-slate-50 p-2 rounded-xl border border-slate-100 flex justify-between font-mono">
-                  <span>• ปกติ 8 ชม.: <strong>฿{emp.baseWage8Hrs || 400}</strong></span>
-                  <span>• OT 4 ชม.: <strong className="text-amber-700">฿{emp.otRate4Hrs || 120}</strong></span>
-                </div>
-
-                <div className="flex justify-end pt-1">
-                  <button
-                    onClick={() => openEditModal(emp)}
-                    className="w-full py-2 bg-slate-50 hover:bg-slate-900 hover:text-white text-slate-700 font-bold rounded-xl text-[11px] border border-slate-200 transition cursor-pointer flex items-center justify-center gap-1 shadow-2xs"
-                  >
-                    <span>✏️</span> แก้ไขข้อมูล & เปลี่ยนหน่วยงานประจำ
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </main>
@@ -402,6 +454,60 @@ export default function SupervisorEmployeesPage() {
                     </option>
                   ))}
                 </select>
+              </div>
+
+              {/* ส่วนข้อมูลบัญชีธนาคาร */}
+              <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200 space-y-2.5">
+                <div className="flex justify-between items-center">
+                  <span className="text-[10px] font-bold text-slate-700">🏦 ข้อมูลบัญชีธนาคาร</span>
+                  {!bankAccountName && name && (
+                    <button
+                      type="button"
+                      onClick={() => setBankAccountName(name)}
+                      className="text-[10px] text-amber-700 hover:underline font-semibold cursor-pointer"
+                    >
+                      ใช้ชื่อพนักงาน
+                    </button>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">ชื่อธนาคาร:</label>
+                  <select
+                    value={bankName}
+                    onChange={(e) => setBankName(e.target.value)}
+                    className="w-full p-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
+                  >
+                    <option value="">-- เลือกธนาคาร --</option>
+                    {THAI_BANKS.map((bank) => (
+                      <option key={bank} value={bank}>
+                        {bank}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">ชื่อบัญชี:</label>
+                  <input
+                    type="text"
+                    value={bankAccountName}
+                    onChange={(e) => setBankAccountName(e.target.value)}
+                    placeholder="เช่น สมชาย ใจดี"
+                    className="w-full p-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">เลขที่บัญชี:</label>
+                  <input
+                    type="text"
+                    value={bankAccount}
+                    onChange={(e) => setBankAccount(e.target.value)}
+                    placeholder="เช่น 784-257603-1"
+                    className="w-full p-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:ring-2 focus:ring-amber-500 font-mono"
+                  />
+                </div>
               </div>
 
               {isEditing && (
@@ -520,8 +626,8 @@ export default function SupervisorEmployeesPage() {
       {toast.show && (
         <div className="fixed top-5 left-1/2 -translate-x-1/2 z-50 w-11/12 max-w-sm">
           <div className={`p-4 rounded-2xl shadow-xl border flex items-start gap-3 backdrop-blur-md ${
-            toast.type === "success" 
-              ? "bg-slate-900/95 text-white border-amber-500/50 shadow-amber-500/10" 
+            toast.type === "success"
+              ? "bg-slate-900/95 text-white border-amber-500/50 shadow-amber-500/10"
               : "bg-red-900/95 text-white border-red-500/50 shadow-red-500/10"
           }`}>
             <span className="text-xl shrink-0">
@@ -531,7 +637,7 @@ export default function SupervisorEmployeesPage() {
               <h4 className="font-bold text-sm tracking-wide">{toast.title}</h4>
               <p className="text-slate-300 text-[11px] leading-relaxed">{toast.message}</p>
             </div>
-            <button 
+            <button
               onClick={() => setToast((prev) => ({ ...prev, show: false }))}
               className="text-slate-400 hover:text-white font-bold text-xs cursor-pointer px-1"
             >
