@@ -75,7 +75,7 @@ export async function GET() {
       isWindowOpen = (currentDay >= 21 && currentDay <= 27);
     }
 
-    // 3. ดึงประวัติการกู้เฉพาะของเดือนปัจจุบัน
+    // 3. ดึงประวัติการกู้เฉพาะของเดือนปัจจุบัน (นับรวมทุกรอบในเดือนเดียวกัน)
     const startOfMonth = new Date(Date.UTC(currentYear, Number(currentMonth) - 1, 1, 0, 0, 0)).toISOString();
     const { data: monthLoans } = await supabase
       .from("loan_requests")
@@ -84,26 +84,18 @@ export async function GET() {
       .gte("created_at", startOfMonth)
       .neq("status", "REJECTED");
 
-    // คำนวณสิทธิ์ต่อรอบ 10 วัน (dailyWage * 10 * 0.85)
-    const workedDaysPerRound = 10;
-    const maxCreditPerRound = Math.floor((dailyWage * workedDaysPerRound) * 0.85);
+    // คำนวณสิทธิ์รวมทั้งเดือน (20 วันทำงาน = รอบ 20 + รอบ 30, เช่น 520 * 20 * 0.85 = 8,840 บาท)
+    const totalWorkedDays = 20;
+    const grossIncome = dailyWage * totalWorkedDays;
+    const maxCreditMonthly = Math.floor(grossIncome * 0.85);
 
-    // ดึงประวัติการกู้เฉพาะของรอบปัจจุบัน (แยกตามรอบวันที่ 20 หรือ 30)
-    const currentRoundLoans = (monthLoans || []).filter(item => {
-      const itemDate = new Date(item.created_at || item.createdAt);
-      const d = itemDate.getDate();
-      if (targetRound === 20) {
-        return d >= 11 && d <= 17;
-      } else {
-        return d >= 21 && d <= 29;
-      }
-    });
+    const totalBorrowedThisMonth = (monthLoans || []).reduce(
+      (sum, item) => sum + (Number(item.amount) || 0),
+      0
+    );
 
-    const totalBorrowedThisRound = currentRoundLoans.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
-    const totalBorrowedThisMonth = (monthLoans || []).reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
-
-    // คำนวณวงเงินคงเหลือต่อรอบ = สิทธิ์สูงสุดต่อรอบ - ยอดที่กู้ไปแล้วในรอบนี้
-    const remainingCredit = Math.max(0, maxCreditPerRound - totalBorrowedThisRound);
+    // วงเงินคงเหลือ = สิทธิ์รวมทั้งเดือน (20 วัน) - ยอดที่กู้ไปแล้วในเดือนนี้
+    const remainingCredit = Math.max(0, maxCreditMonthly - totalBorrowedThisMonth);
 
     const netSalary = dailyWage * 20;
     const totalDeductions = 0;
@@ -118,12 +110,12 @@ export async function GET() {
       success: true,
       targetRound,
       isWindowOpen,
-      workedDays: 10,
+      workedDays: totalWorkedDays,
       dailyWage,
-      grossIncome: dailyWage * 10,
+      grossIncome,
       netSalary,
       totalDeductions,
-      maxCredit: maxCreditPerRound,
+      maxCredit: maxCreditMonthly,
       totalBorrowedThisMonth,
       remainingCredit,
       loans: allLoans || [],

@@ -22,14 +22,29 @@ interface RequestItem {
   bank_account?: string;
   slip_url?: string;
   created_at?: string;
+  billing_period?: string;
+  billing_round?: 20 | 30;
+  is_current_round?: boolean;
   type: "loan" | "leave" | "equipment";
 }
 
+function getBangkokNowParts() {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Bangkok",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  const parts = formatter.formatToParts(new Date());
+  const year = parts.find((p) => p.type === "year")?.value || "2026";
+  const month = parts.find((p) => p.type === "month")?.value || "11";
+  const day = Number(parts.find((p) => p.type === "day")?.value || "1");
+  const round: 20 | 30 = day >= 1 && day <= 20 ? 20 : 30;
+  return { year, month, day, round, period: `${year}-${month}` };
+}
+
 function getCurrentPeriod() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  return `${year}-${month}`;
+  return getBangkokNowParts().period;
 }
 
 function generateMonthOptions() {
@@ -64,7 +79,11 @@ function formatThaiDateTime(dateString?: string) {
     ];
     const month = monthNamesTH[date.getMonth()];
     const year = date.getFullYear() + 543;
-    const time = date.toLocaleTimeString("th-TH", { hour: "2-digit", minute: "2-digit" });
+    const time = date.toLocaleTimeString("th-TH", {
+      timeZone: "Asia/Bangkok",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
 
     return `${day} ${month} ${year} (${time} น.)`;
   } catch {
@@ -72,14 +91,30 @@ function formatThaiDateTime(dateString?: string) {
   }
 }
 
+function resolveItemRound(item: RequestItem): 20 | 30 {
+  if (item.billing_round === 20 || item.billing_round === 30) {
+    return item.billing_round;
+  }
+  if (!item.created_at) return 20;
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Bangkok",
+    day: "2-digit",
+  });
+  const day = Number(formatter.format(new Date(item.created_at)));
+  return day >= 1 && day <= 20 ? 20 : 30;
+}
+
 export default function CEOApprovalsPage() {
+  const bkkNow = getBangkokNowParts();
   const [selectedMonth, setSelectedMonth] = useState(getCurrentPeriod());
   const monthOptions = generateMonthOptions();
 
   const [requests, setRequests] = useState<RequestItem[]>([]);
+  const [apiCurrentRound, setApiCurrentRound] = useState<20 | 30>(bkkNow.round);
   const [loading, setLoading] = useState(true);
 
   // Filter States
+  const [roundFilter, setRoundFilter] = useState<"current" | "20" | "30" | "all">("current");
   const [activeTab, setActiveTab] = useState<"pending" | "approved" | "rejected" | "all">("pending");
   const [categoryFilter, setCategoryFilter] = useState<"all" | "loan" | "leave" | "equipment">("all");
   const [subDateFilter, setSubDateFilter] = useState<"all" | "today" | "7days" | "custom">("all");
@@ -100,6 +135,9 @@ export default function CEOApprovalsPage() {
       const res = await fetch(`/api/ceo/approvals?t=${Date.now()}`);
       const json = await res.json();
       if (json.ok) {
+        if (json.currentRound === 20 || json.currentRound === 30) {
+          setApiCurrentRound(json.currentRound);
+        }
         const mappedLoans: RequestItem[] = (json.loans || []).map((item: any) => ({ ...item, type: "loan" }));
         const mappedLeaves: RequestItem[] = (json.leaves || []).map((item: any) => ({ ...item, type: "leave" }));
         const mappedEquipments: RequestItem[] = (json.equipments || []).map((item: any) => ({ ...item, type: "equipment" }));
@@ -179,10 +217,26 @@ export default function CEOApprovalsPage() {
     }
   };
 
+  const effectiveRound: 20 | 30 | null =
+    roundFilter === "current"
+      ? selectedMonth === bkkNow.period
+        ? apiCurrentRound
+        : 30
+      : roundFilter === "20"
+      ? 20
+      : roundFilter === "30"
+      ? 30
+      : null;
+
   const baseFilteredRequests = requests.filter((item) => {
     let matchesMonth = true;
     if (item.created_at) {
-      matchesMonth = item.created_at.substring(0, 7) === selectedMonth;
+      matchesMonth = (item.billing_period || item.created_at.substring(0, 7)) === selectedMonth;
+    }
+
+    let matchesRound = true;
+    if (effectiveRound !== null) {
+      matchesRound = resolveItemRound(item) === effectiveRound;
     }
 
     let matchesSubDate = true;
@@ -203,7 +257,7 @@ export default function CEOApprovalsPage() {
       }
     }
 
-    return matchesMonth && matchesSubDate;
+    return matchesMonth && matchesRound && matchesSubDate;
   });
 
   const countAll = baseFilteredRequests.length;
@@ -230,14 +284,23 @@ export default function CEOApprovalsPage() {
     }
 
     let csvContent = "\uFEFF"; // BOM สำหรับรองรับภาษาไทยใน Excel
-    csvContent += "ลำดับ,รหัสพนักงาน,ชื่อพนักงาน,หน่วยงาน,ประเภทคำร้อง,สถานะ,ยอดเงิน (บาท),ธนาคาร,เลขบัญชี,เหตุผล,วันที่ยื่น\n";
+    csvContent += "ลำดับ,รอบจ่าย,รหัสพนักงาน,ชื่อพนักงาน,หน่วยงาน,ประเภทคำร้อง,สถานะ,ยอดเงิน (บาท),ธนาคาร,เลขบัญชี,เหตุผล,วันที่ยื่น\n";
 
     filteredRequests.forEach((item, index) => {
+      const roundText = `รอบ ${resolveItemRound(item)}`;
       const typeText = item.type === "loan" ? "เงินล่วงหน้า" : item.type === "leave" ? "ขอลาหยุด" : "เบิกอุปกรณ์";
       const statusText = (item.status || "PENDING").toUpperCase() === "APPROVED" ? "อนุมัติแล้ว" : (item.status || "PENDING").toUpperCase() === "REJECTED" ? "ปฏิเสธแล้ว" : "รออนุมัติ";
       const amount = item.amount ? item.amount : 0;
+
+      const rawBankAccount = String(item.bank_account || "-").trim();
+      const csvBankAccount =
+        rawBankAccount && rawBankAccount !== "-"
+          ? `="${rawBankAccount.replace(/"/g, '""')}"`
+          : "-";
+
       const row = [
         index + 1,
+        `"${roundText}"`,
         `"${item.employee_code || item.user_id || "-"}"`,
         `"${item.employee_name || item.applicant_name || "-"}"`,
         `"${item.site_name || "สำนักงานใหญ่"}"`,
@@ -245,7 +308,7 @@ export default function CEOApprovalsPage() {
         `"${statusText}"`,
         amount,
         `"${item.bank_name || "-"}"`,
-        `"${item.bank_account || "-"}"`,
+        csvBankAccount,
         `"${(item.reason || "-").replace(/"/g, '""')}"`,
         `"${formatThaiDateTime(item.created_at)}"`
       ];
@@ -256,7 +319,7 @@ export default function CEOApprovalsPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.setAttribute("href", url);
-    link.setAttribute("download", `CEO_Approvals_${selectedMonth}_${activeTab}.csv`);
+    link.setAttribute("download", `CEO_Approvals_${selectedMonth}_R${effectiveRound || "ALL"}_${activeTab}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -299,14 +362,28 @@ export default function CEOApprovalsPage() {
 
       {/* Main Content */}
       <main className="max-w-md mx-auto px-4 mt-3 space-y-3 flex-1 flex flex-col w-full">
-        {/* ตัวกรองสถานะ และช่วงเวลา */}
-        <div className="grid grid-cols-2 gap-2 text-xs font-bold shrink-0">
+        {/* ตัวกรองรอบการจ่าย, สถานะ และช่วงเวลา */}
+        <div className="grid grid-cols-3 gap-2 text-xs font-bold shrink-0">
+          <div className="flex flex-col gap-1">
+            <label className="text-[10px] text-slate-500 font-medium">รอบเบิก/รอบจ่าย</label>
+            <select
+              value={roundFilter}
+              onChange={(e: any) => setRoundFilter(e.target.value)}
+              className="bg-white border border-slate-300 text-slate-800 rounded-xl px-2 py-2 text-[11px] shadow-sm focus:outline-none focus:ring-2 focus:ring-amber-500/30 cursor-pointer"
+            >
+              <option value="current">🎯 รอบปัจจุบัน ({effectiveRound || apiCurrentRound})</option>
+              <option value="20">📌 รอบวันที่ 20</option>
+              <option value="30">📌 รอบวันที่ 30</option>
+              <option value="all">🗓️ ทั้งเดือน</option>
+            </select>
+          </div>
+
           <div className="flex flex-col gap-1">
             <label className="text-[10px] text-slate-500 font-medium">สถานะ</label>
             <select
               value={activeTab}
               onChange={(e: any) => setActiveTab(e.target.value)}
-              className="bg-white border border-slate-300 text-slate-800 rounded-xl px-2.5 py-2 text-[11px] shadow-sm focus:outline-none focus:ring-2 focus:ring-amber-500/30 cursor-pointer"
+              className="bg-white border border-slate-300 text-slate-800 rounded-xl px-2 py-2 text-[11px] shadow-sm focus:outline-none focus:ring-2 focus:ring-amber-500/30 cursor-pointer"
             >
               <option value="pending">⏳ รออนุมัติ</option>
               <option value="approved">✅ อนุมัติแล้ว</option>
@@ -320,7 +397,7 @@ export default function CEOApprovalsPage() {
             <select
               value={subDateFilter}
               onChange={(e: any) => setSubDateFilter(e.target.value)}
-              className="bg-white border border-slate-300 text-slate-800 rounded-xl px-2.5 py-2 text-[11px] shadow-sm focus:outline-none focus:ring-2 focus:ring-amber-500/30 cursor-pointer"
+              className="bg-white border border-slate-300 text-slate-800 rounded-xl px-2 py-2 text-[11px] shadow-sm focus:outline-none focus:ring-2 focus:ring-amber-500/30 cursor-pointer"
             >
               <option value="all">📅 ทั้งงวด</option>
               <option value="today">⚡ วันนี้</option>
@@ -419,7 +496,9 @@ export default function CEOApprovalsPage() {
         {(categoryFilter === "all" || categoryFilter === "loan") && (
           <div className="bg-gradient-to-r from-purple-900 to-slate-900 text-white p-3.5 rounded-2xl shadow-md flex justify-between items-center shrink-0 border border-purple-800">
             <div>
-              <p className="text-[10px] text-purple-300 font-medium">💰 ยอดรวมเงินล่วงหน้าตามเงื่อนไข</p>
+              <p className="text-[10px] text-purple-300 font-medium">
+                💰 ยอดรวมเงินล่วงหน้าตามเงื่อนไข {effectiveRound ? `(รอบ ${effectiveRound})` : "(ทั้งเดือน)"}
+              </p>
               <p className="text-lg font-black font-mono text-amber-300">฿{totalLoanAmount.toLocaleString("th-TH")}</p>
             </div>
             <div className="text-right">
@@ -446,6 +525,7 @@ export default function CEOApprovalsPage() {
                 const isPending = currentStatus === "PENDING";
                 const isApproved = currentStatus === "APPROVED";
                 const isRejected = currentStatus === "REJECTED";
+                const itemRound = resolveItemRound(item);
 
                 const equipmentName = item.item_name || item.equipment_name || item.reason || "อุปกรณ์ทั่วไป";
 
@@ -462,12 +542,15 @@ export default function CEOApprovalsPage() {
                           <span className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
                             📍 {item.site_name || "สำนักงานใหญ่"}
                           </span>
+                          <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded">
+                            รอบ {itemRound}
+                          </span>
                         </div>
                         <p className="text-[10px] text-slate-400 pt-0.5">
                           📅 ยื่นเมื่อ: {formatThaiDateTime(item.created_at)}
                         </p>
                       </div>
-                      
+
                       <span
                         className={`text-[10px] font-bold px-2.5 py-1 rounded-full shrink-0 ${
                           isApproved
@@ -519,7 +602,7 @@ export default function CEOApprovalsPage() {
                               เหตุผลการเบิก: <span className="text-slate-800">{item.reason}</span>
                             </p>
                           )}
-                          
+
                           {/* แสดงสลิป หรือปุ่มแนบสลิปแยกต่างหาก */}
                           <div className="pt-1 flex flex-wrap items-center gap-2">
                             {item.slip_url ? (
