@@ -1,70 +1,142 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import Link from "next/link";
+import { useState, useEffect, useCallback } from "react";
+
+interface SiteOption {
+  id: string;
+  name: string;
+}
 
 export default function SupervisorLogbookPage() {
   const [reports, setReports] = useState<any[]>([]);
+  const [sites, setSites] = useState<SiteOption[]>([]);
+  const [totalCount, setTotalCount] = useState<number>(0);
+  const [hasMore, setHasMore] = useState<boolean>(false);
+  const [page, setPage] = useState<number>(1);
+
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
-  
+
   const [activeImages, setActiveImages] = useState<string[]>([]);
   const [currentImageIndex, setCurrentImageIndex] = useState<number>(0);
 
   const getTodayString = () => {
-    const today = new Date();
-    const year = today.getFullYear();
-    const month = String(today.getMonth() + 1).padStart(2, "0");
-    const day = String(today.getDate()).padStart(2, "0");
-    return `${year}-${month}-${day}`;
+    const formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Bangkok",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    return formatter.format(new Date());
   };
 
+  const [siteFilter, setSiteFilter] = useState<string>("ALL");
   const [fromDate, setFromDate] = useState<string>("");
   const [toDate, setToDate] = useState<string>("");
+  const [quickRange, setQuickRange] = useState<"" | "today" | "7days">("");
   const [statusFilter, setStatusFilter] = useState<string>("ALL"); // "ALL", "PENDING", "ACKNOWLEDGED"
 
-  useEffect(() => {
-    fetchSupervisorData();
-  }, []);
+  const fetchSupervisorData = useCallback(
+    async (targetPage: number, append: boolean) => {
+      try {
+        if (append) {
+          setLoadingMore(true);
+        } else {
+          setLoading(true);
+          setErrorMsg("");
+        }
 
-  const fetchSupervisorData = async () => {
-    try {
-      setLoading(true);
-      const res = await fetch("/api/supervisor/logbooks");
-      const data = await res.json();
-      if (data.ok) {
-        setReports(data.reports || []);
-      } else {
-        setErrorMsg(data.error || "ไม่สามารถดึงข้อมูลได้");
+        const params = new URLSearchParams();
+        params.set("page", String(targetPage));
+        params.set("limit", "10");
+
+        if (statusFilter && statusFilter !== "ALL") {
+          params.set("status", statusFilter);
+        }
+        if (siteFilter && siteFilter !== "ALL") {
+          params.set("siteId", siteFilter);
+        }
+
+        if (quickRange === "today" || quickRange === "7days") {
+          params.set("range", quickRange);
+        } else {
+          if (fromDate) params.set("startDate", fromDate);
+          if (toDate) params.set("endDate", toDate);
+        }
+
+        const res = await fetch(`/api/supervisor/logbooks?${params.toString()}`, {
+          cache: "no-store",
+        });
+        const data = await res.json();
+
+        if (data.ok) {
+          const incoming = data.reports || [];
+          setReports((prev) => {
+            if (!append) return incoming;
+            const existingIds = new Set(prev.map((r) => r.id));
+            const uniqueNext = incoming.filter((r: any) => !existingIds.has(r.id));
+            return [...prev, ...uniqueNext];
+          });
+
+          if (Array.isArray(data.sites)) {
+            setSites(data.sites);
+          }
+
+          setTotalCount(typeof data.totalCount === "number" ? data.totalCount : incoming.length);
+          setHasMore(Boolean(data.hasMore));
+          setPage(targetPage);
+        } else {
+          setErrorMsg(data.error || "ไม่สามารถดึงข้อมูลได้");
+        }
+      } catch (err: any) {
+        console.error(err);
+        setErrorMsg("เกิดข้อผิดพลาดในการเชื่อมต่อ");
+      } finally {
+        setLoading(false);
+        setLoadingMore(false);
       }
-    } catch (err: any) {
-      console.error(err);
-      setErrorMsg("เกิดข้อผิดพลาดในการเชื่อมต่อ");
-    } finally {
-      setLoading(false);
-    }
+    },
+    [statusFilter, siteFilter, quickRange, fromDate, toDate]
+  );
+
+  useEffect(() => {
+    fetchSupervisorData(1, false);
+  }, [fetchSupervisorData]);
+
+  const handleLoadMore = () => {
+    if (!hasMore || loadingMore || loading) return;
+    fetchSupervisorData(page + 1, true);
   };
 
   const setQuickDate = (type: "TODAY" | "LAST_7_DAYS" | "ALL") => {
     if (type === "TODAY") {
       const today = getTodayString();
+      setQuickRange("today");
       setFromDate(today);
       setToDate(today);
     } else if (type === "LAST_7_DAYS") {
       const today = new Date();
-      const past7 = new Date();
-      past7.setDate(today.getDate() - 6);
+      const bkkTodayStr = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Bangkok",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(today);
+      const baseMidnight = new Date(`${bkkTodayStr}T00:00:00.000+07:00`);
+      const past7 = new Date(baseMidnight.getTime() - 6 * 24 * 60 * 60 * 1000);
+      const past7Str = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Bangkok",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(past7);
 
-      const format = (d: Date) => {
-        const y = d.getFullYear();
-        const m = String(d.getMonth() + 1).padStart(2, "0");
-        const day = String(d.getDate()).padStart(2, "0");
-        return `${y}-${m}-${day}`;
-      };
-
-      setFromDate(format(past7));
-      setToDate(format(today));
+      setQuickRange("7days");
+      setFromDate(past7Str);
+      setToDate(bkkTodayStr);
     } else if (type === "ALL") {
+      setQuickRange("");
       setFromDate("");
       setToDate("");
     }
@@ -80,7 +152,9 @@ export default function SupervisorLogbookPage() {
 
       const data = await res.json();
       if (data.ok) {
-        setReports(reports.map(r => r.id === id ? { ...r, status: "ACKNOWLEDGED" } : r));
+        setReports((prev) =>
+          prev.map((r) => (r.id === id ? { ...r, status: "ACKNOWLEDGED" } : r))
+        );
       } else {
         alert(data.error || "ไม่สามารถบันทึกสถานะได้");
       }
@@ -105,26 +179,6 @@ export default function SupervisorLogbookPage() {
     setCurrentImageIndex((prev) => (prev - 1 + activeImages.length) % activeImages.length);
   };
 
-  const filteredReports = reports.filter((item) => {
-    // กรองตามสถานะการกดรับทราบ
-    if (statusFilter === "PENDING" && item.status === "ACKNOWLEDGED") return false;
-    if (statusFilter === "ACKNOWLEDGED" && item.status !== "ACKNOWLEDGED") return false;
-
-    // กรองตามช่วงวันที่
-    if (!item.createdAt) return true;
-
-    const d = new Date(item.createdAt);
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    const itemLocalDate = `${year}-${month}-${day}`;
-
-    if (fromDate && itemLocalDate < fromDate) return false;
-    if (toDate && itemLocalDate > toDate) return false;
-
-    return true;
-  });
-
   return (
     <div className="w-full min-h-screen bg-slate-100 pb-24">
       {/* Header มือถือ */}
@@ -137,7 +191,7 @@ export default function SupervisorLogbookPage() {
             <h1 className="text-sm font-bold">รายงานพนักงาน</h1>
           </div>
           <button
-            onClick={fetchSupervisorData}
+            onClick={() => fetchSupervisorData(1, false)}
             className="text-xs text-amber-400 hover:text-amber-300 font-semibold cursor-pointer"
           >
             🔄 รีเฟรช
@@ -147,7 +201,6 @@ export default function SupervisorLogbookPage() {
 
       {/* Main Content */}
       <main className="max-w-md mx-auto px-4 mt-4 space-y-3">
-        
         <div className="bg-white rounded-2xl shadow-sm p-4 border border-slate-200 space-y-1">
           <h2 className="text-sm font-bold text-slate-900">รายการรายงานการปฏิบัติงาน</h2>
           <p className="text-[11px] text-slate-500">
@@ -161,9 +214,27 @@ export default function SupervisorLogbookPage() {
           </div>
         )}
 
-        {/* ตัวกรองสถานะ และ ช่วงวันที่ */}
+        {/* ตัวกรองไซต์งาน สถานะ และช่วงวันที่ */}
         <div className="bg-white rounded-2xl shadow-sm p-3.5 border border-slate-200 space-y-3">
-          
+          {/* ตัวกรองไซต์งาน */}
+          <div className="space-y-1.5 border-b border-slate-100 pb-3">
+            <label className="block text-xs font-bold text-slate-800">
+              🏢 กรองตามหน่วยงาน / ไซต์งาน
+            </label>
+            <select
+              value={siteFilter}
+              onChange={(e) => setSiteFilter(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 font-semibold outline-none focus:bg-white focus:ring-2 focus:ring-amber-500 cursor-pointer"
+            >
+              <option value="ALL">ทุกหน่วยงาน / ทุกไซต์งาน</option>
+              {sites.map((site) => (
+                <option key={site.id} value={site.id}>
+                  {site.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
           {/* ตัวกรองสถานะ */}
           <div className="flex justify-between items-center border-b border-slate-100 pb-2.5">
             <span className="text-xs font-bold text-slate-800">📌 สถานะการรับทราบ</span>
@@ -172,8 +243,8 @@ export default function SupervisorLogbookPage() {
                 type="button"
                 onClick={() => setStatusFilter("ALL")}
                 className={`px-2 py-1 text-[10px] font-bold rounded-lg border transition cursor-pointer ${
-                  statusFilter === "ALL" 
-                    ? "bg-amber-600 text-white border-amber-600 shadow-sm" 
+                  statusFilter === "ALL"
+                    ? "bg-amber-600 text-white border-amber-600 shadow-sm"
                     : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-amber-100 hover:text-amber-800"
                 }`}
               >
@@ -183,8 +254,8 @@ export default function SupervisorLogbookPage() {
                 type="button"
                 onClick={() => setStatusFilter("PENDING")}
                 className={`px-2 py-1 text-[10px] font-bold rounded-lg border transition cursor-pointer ${
-                  statusFilter === "PENDING" 
-                    ? "bg-amber-600 text-white border-amber-600 shadow-sm" 
+                  statusFilter === "PENDING"
+                    ? "bg-amber-600 text-white border-amber-600 shadow-sm"
                     : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-amber-100 hover:text-amber-800"
                 }`}
               >
@@ -194,8 +265,8 @@ export default function SupervisorLogbookPage() {
                 type="button"
                 onClick={() => setStatusFilter("ACKNOWLEDGED")}
                 className={`px-2 py-1 text-[10px] font-bold rounded-lg border transition cursor-pointer ${
-                  statusFilter === "ACKNOWLEDGED" 
-                    ? "bg-amber-600 text-white border-amber-600 shadow-sm" 
+                  statusFilter === "ACKNOWLEDGED"
+                    ? "bg-amber-600 text-white border-amber-600 shadow-sm"
                     : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-amber-100 hover:text-amber-800"
                 }`}
               >
@@ -240,7 +311,10 @@ export default function SupervisorLogbookPage() {
                   type="date"
                   value={fromDate}
                   onClick={(e) => e.currentTarget.showPicker?.()}
-                  onChange={(e) => setFromDate(e.target.value)}
+                  onChange={(e) => {
+                    setQuickRange("");
+                    setFromDate(e.target.value);
+                  }}
                   className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 font-semibold outline-none focus:bg-white focus:ring-2 focus:ring-amber-500 cursor-pointer"
                 />
               </div>
@@ -250,7 +324,10 @@ export default function SupervisorLogbookPage() {
                   type="date"
                   value={toDate}
                   onClick={(e) => e.currentTarget.showPicker?.()}
-                  onChange={(e) => setToDate(e.target.value)}
+                  onChange={(e) => {
+                    setQuickRange("");
+                    setToDate(e.target.value);
+                  }}
                   className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 font-semibold outline-none focus:bg-white focus:ring-2 focus:ring-amber-500 cursor-pointer"
                 />
               </div>
@@ -265,7 +342,7 @@ export default function SupervisorLogbookPage() {
               📋 ประวัติการรายงานทั้งหมด
             </h3>
             <span className="px-2.5 py-0.5 bg-amber-50 text-amber-700 border border-amber-200 rounded-full font-bold text-[10px]">
-              พบ {filteredReports.length} รายการ
+              พบ {totalCount} รายการ (แสดง {reports.length})
             </span>
           </div>
 
@@ -273,16 +350,15 @@ export default function SupervisorLogbookPage() {
             <div className="text-center text-slate-400 py-8 text-xs animate-pulse">
               กำลังโหลดข้อมูลรายงาน...
             </div>
-          ) : filteredReports.length === 0 ? (
+          ) : reports.length === 0 ? (
             <div className="text-center text-slate-400 py-10 text-xs bg-slate-50 rounded-2xl border border-slate-100 space-y-1">
               <span className="text-xl block">📭</span>
               <span>ไม่พบรายงานตามเงื่อนไขที่เลือก</span>
             </div>
           ) : (
             <div className="space-y-3">
-              {filteredReports.map((item) => (
+              {reports.map((item) => (
                 <div key={item.id} className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-2.5 text-xs shadow-sm">
-                  
                   {/* หัวการ์ด: ชื่อพนักงาน และสถานะ */}
                   <div className="flex justify-between items-start">
                     <div>
@@ -348,23 +424,37 @@ export default function SupervisorLogbookPage() {
                       </button>
                     </div>
                   )}
-
                 </div>
               ))}
+
+              {/* ปุ่มโหลดเพิ่มเติมทีละ 10 รายการ */}
+              {hasMore && (
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    disabled={loadingMore}
+                    onClick={handleLoadMore}
+                    className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-amber-400 font-bold rounded-xl text-xs transition cursor-pointer shadow-sm"
+                  >
+                    {loadingMore
+                      ? "กำลังโหลดเพิ่มเติม..."
+                      : `⬇️ โหลดเพิ่มเติม (แสดงแล้ว ${reports.length} จาก ${totalCount} รายการ)`}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
-
       </main>
 
       {/* Modal ดูรูปภาพขนาดใหญ่ */}
       {activeImages.length > 0 && (
-        <div 
+        <div
           onClick={() => setActiveImages([])}
           className="fixed inset-0 bg-black/85 backdrop-blur-sm z-50 flex items-center justify-center p-4 cursor-pointer"
         >
           <div className="relative max-w-lg w-full flex flex-col items-center" onClick={(e) => e.stopPropagation()}>
-            <button 
+            <button
               onClick={() => setActiveImages([])}
               className="absolute -top-12 right-0 text-white text-lg font-bold bg-slate-800/80 hover:bg-slate-700 w-9 h-9 rounded-full flex items-center justify-center transition shadow-lg cursor-pointer z-10"
             >
@@ -372,9 +462,9 @@ export default function SupervisorLogbookPage() {
             </button>
 
             <div className="relative w-full flex items-center justify-center">
-              <img 
-                src={activeImages[currentImageIndex]} 
-                alt="Full Size" 
+              <img
+                src={activeImages[currentImageIndex]}
+                alt="Full Size"
                 className="w-full max-h-[75vh] object-contain rounded-2xl shadow-2xl border border-slate-700 bg-black/40"
               />
 
@@ -401,7 +491,6 @@ export default function SupervisorLogbookPage() {
                 รูปที่ {currentImageIndex + 1} จาก {activeImages.length}
               </div>
             )}
-
           </div>
         </div>
       )}
